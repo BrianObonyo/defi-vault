@@ -1,68 +1,60 @@
 # defi-vault-foundry
 
-A shared savings pool that runs on Ethereum, built in Solidity and tested hard to show it's safe.
+A shared savings pool that runs on Ethereum.
 
-> **Status:** in progress. Items marked `TODO` get filled in with real results as I finish them. Nothing is claimed until it's done.
+People put tokens into the pool, get shares that track their slice of it, and cash those shares in later for their part of the pool plus whatever it earned. The pool is a smart contract, so the rules are enforced by code instead of a bank. It follows ERC-4626, the standard vault interface on Ethereum, which means other apps can plug into it.
 
-## What is this, in plain words?
+Built with Solidity and Foundry. Status: in progress, and `TODO` marks what isn't done yet.
 
-Imagine a shared piggy bank. Many people drop tokens into one pool. Each person gets **shares**, like tickets that say "I own this much of the pool." When they want out, they hand back their shares and get their part of the pool, plus any yield the pool earned.
+## Why I built it
 
-That's a **vault**. This one follows the **ERC-4626** standard, the common blueprint for vaults on Ethereum, so other apps know how to talk to it.
+Code that holds a shared pool of money has to be right before it ships, because a deployed contract can't be quietly patched. Vault bugs like share inflation, rounding errors and reentrancy have drained real funds. So most of this repo is testing and documentation rather than features: I wanted to show how I know the pool is safe, not just that it works.
 
-## Why does this project exist?
+## How the pool works
 
-On a blockchain there is no "undo." If vault code has a bug, someone can drain the pool and the money is gone. Real DeFi vaults have lost millions this way.
+- **Deposit:** put in tokens, receive shares
+- **Withdraw / redeem:** hand shares back, get tokens back
+- **Yield:** when the pool earns, each share is worth more, so depositors earn without the share count changing
+- **Safety rails:** owner-set deposit cap, emergency pause, and protection against the first-depositor attack (where an early depositor manipulates the share price to steal from later ones)
+- **`MockStrategy`:** a simulated yield source so share price changes can be tested
 
-So the goal here is not just "a vault that works." It's **a vault plus proof that it's hard to break.**
+## Testing
 
-## What it does
+- **Unit tests:** each function, access control, edge cases (zero amounts, cap reached, paused)
+- **Fuzz tests:** deposit/withdraw round trips and rounding across random inputs
+- **Invariant tests:** rules that must hold after any sequence of actions, such as the pool always covering every outstanding share and no one redeeming more than they own
+- **Static analysis:** Slither on every change, with findings triaged in `docs/FINDINGS.md`
 
-- Deposit tokens and receive shares
-- Redeem shares to get tokens back (plus yield)
-- Blocks the "first depositor" trick, a known attack where someone manipulates the share price to steal from later users
-- Deposit limit and an emergency pause (controlled by the owner)
-- A fake yield source (`MockStrategy`) so I can test what happens when the pool earns money
-
-## How I try to break it (the testing)
-
-| Test type | What it means | What it checks |
-|---|---|---|
-| Unit tests | Normal "does it work?" checks | Each function behaves correctly, including edge cases like zero deposits or a full pool |
-| Fuzz tests | Throw thousands of random inputs at it | Deposit then withdraw always returns the right amount, even with weird numbers |
-| Invariant tests | Rules that must **always** be true, then try to break them | The pool can never owe more than it holds. Nobody can withdraw more than they own. |
-| Slither | An automatic scanner that hunts for known bug patterns | Any warnings get reviewed and explained |
-
-**Results:** `TODO` (coverage %, number of fuzz and invariant runs)
+Results: `TODO` (coverage, fuzz runs, invariant runs and depth)
 
 ## Security
 
-- **Threat model** (how an attacker might go after it and how I stopped them): [`docs/THREAT_MODEL.md`](docs/THREAT_MODEL.md) `TODO`
-- **Bugs I found and fixed along the way:** [`docs/FINDINGS.md`](docs/FINDINGS.md) `TODO`
+- Threat model: [`docs/THREAT_MODEL.md`](docs/THREAT_MODEL.md) `TODO`
+- Bugs found along the way and how I fixed them: [`docs/FINDINGS.md`](docs/FINDINGS.md) `TODO`
 
-> **This code is not audited. It's a learning and portfolio project. Do not use it with real money.**
+This code has not been audited. Don't use it with real funds.
 
-## Project structure
+## Structure
 
 ```
 src/
-  Vault.sol             # the vault itself
-  MockStrategy.sol      # fake yield source, for testing only
-  MockToken.sol         # test token
+  Vault.sol
+  MockStrategy.sol
+  MockToken.sol
 test/
-  Vault.t.sol           # unit tests
-  Vault.fuzz.t.sol      # fuzz tests
-  Vault.invariant.t.sol # invariant tests
+  Vault.t.sol
+  Vault.fuzz.t.sol
+  Vault.invariant.t.sol
 script/
-  Deploy.s.sol          # deployment script
+  Deploy.s.sol
 docs/
   THREAT_MODEL.md
   FINDINGS.md
 ```
 
-## Run it yourself
+## Usage
 
-You need [Foundry](https://book.getfoundry.sh/getting-started/installation) installed.
+Requires [Foundry](https://book.getfoundry.sh/getting-started/installation).
 
 ```bash
 git clone https://github.com/BrianObonyo/defi-vault-foundry
@@ -72,44 +64,42 @@ forge build
 forge test
 ```
 
-Handy extras:
-
 ```bash
-forge test -vvv                         # show detailed output
-forge test --match-contract Invariant   # run only the invariant tests
-forge coverage                          # see how much code the tests cover
-slither .                               # run the bug scanner
+forge test -vvv                         # verbose output
+forge test --match-contract Invariant   # invariant tests only
+forge coverage                          # coverage report
+slither .                               # static analysis
 ```
 
-## Live deployment
+## Deployment
 
-Deployed on `TODO` (e.g. Base Sepolia, a test network with fake money). Contracts are verified on the block explorer so anyone can read the code.
+Deployed to `TODO` (e.g. Base Sepolia) and verified on the block explorer.
 
 | Contract | Address |
 |---|---|
 | Vault | `TODO` |
 | MockToken | `TODO` |
 
-## Known limits (being honest)
+## Limitations
 
-- The yield is simulated, not from a real lending protocol
-- Only one token type is supported
-- The owner can pause and set the deposit limit, which is a trust trade-off
-- Tests give strong confidence, not mathematical proof
-- `TODO` add anything I discover while building
+- Yield is simulated, with no real strategy integration
+- Single asset only
+- The owner can pause and change the cap, which is a trust assumption
+- Invariant testing gives confidence, not a formal proof
+- `TODO` anything else I find
 
 ## Roadmap
 
 - [ ] Core vault and unit tests
 - [ ] Fuzz and invariant tests
-- [ ] Slither review and threat model
+- [ ] Slither triage and threat model
 - [ ] Testnet deployment and verification
-- [ ] Stretch goal: a token-swap pool (AMM) with its own tests
+- [ ] Stretch: constant-product AMM with its own invariant suite
 
-## What I learned
+## Notes
 
-`TODO` (2-3 honest paragraphs: what surprised me, what bug I almost shipped, what I'd do differently)
+`TODO` (what surprised me, what bug I nearly shipped, what I'd change)
 
 ## License
 
-Licensed under the [Apache License 2.0](LICENSE).
+Apache License 2.0. See [LICENSE](LICENSE).
