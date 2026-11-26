@@ -1,4 +1,4 @@
-# defi-vault-foundry
+# defi-vault-foundry (Decentralized Finance Vault)
 
 A shared savings pool that runs on Ethereum.
 
