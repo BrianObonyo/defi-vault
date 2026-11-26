@@ -1,0 +1,11 @@
+# Foundry
+out/
+cache/
+broadcast/
+
+# Environment
+.env
+
+# Editor / OS
+.DS_Store
+.vscode/
