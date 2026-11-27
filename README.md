@@ -19,6 +19,81 @@ Code that holds a shared pool of money has to be right before it ships, because 
 - **Pause:** the owner can stop new deposits and mints. Withdrawals always stay open, so a pause can't trap anyone's funds
 - **First-depositor protection:** the vault uses a decimals offset (virtual shares), which stops an early depositor from inflating the share price to steal from later ones. A test covers this, and it fails if the offset is removed
 
+## How it fits together
+
+One picture of the whole vault: who does what, what gets checked, and where the money and shares move. Solid arrows are actions. Dotted arrows are indirect effects. Yellow boxes are checks, red boxes are reverts.
+
+```mermaid
+flowchart TB
+    DEP(["Depositor"])
+    OWN(["Owner"])
+    ANY(["Anyone"])
+
+    subgraph VAULT["Vault contract (ERC-4626)"]
+        subgraph DEPOSITPATH["Deposit and mint path"]
+            P{"Paused?"}
+            C{"Within deposit cap?"}
+            PULL["Pull tokens from depositor"]
+            MINT["Mint shares"]
+        end
+
+        POOL[("Pool: all tokens held by the vault (totalAssets)")]
+        PRICE["Share price = (totalAssets + 1) / (totalSupply + 10^6)"]
+
+        subgraph WITHDRAWPATH["Withdraw and redeem path"]
+            A{"Enough shares or allowance?"}
+            BURN["Burn shares"]
+            SEND["Send tokens to receiver"]
+        end
+
+        subgraph ADMIN["Owner controls"]
+            PAUSE["pause / unpause"]
+            CAP["setDepositCap (max uint128)"]
+        end
+    end
+
+    R1["Revert"]
+    R2["Revert"]
+    R3["Revert"]
+    NOTE["Withdrawals never check pause or cap, so funds can never be trapped"]
+
+    DEP -->|"1. deposit or mint"| P
+    P -->|"Yes"| R1
+    P -->|"No"| C
+    C -->|"No"| R2
+    C -->|"Yes"| PULL
+    PULL -->|"tokens in"| POOL
+    PULL --> MINT
+    MINT -->|"2. shares"| DEP
+
+    DEP -->|"3. redeem or withdraw"| A
+    A -->|"No"| R3
+    A -->|"Yes"| BURN
+    BURN --> SEND
+    POOL -->|"tokens out"| SEND
+    SEND -->|"4. tokens (plus yield)"| DEP
+
+    ANY -.->|"donation or yield: tokens sent directly"| POOL
+    POOL -.->|"more assets, same shares: price rises"| PRICE
+    PRICE -.->|"sets how many shares or tokens you get"| MINT
+    PRICE -.->|"sets how many shares or tokens you get"| SEND
+
+    OWN -->|"admin only"| PAUSE
+    OWN -->|"admin only"| CAP
+    PAUSE -.->|"blocks"| P
+    CAP -.->|"limits"| C
+    NOTE -.-> A
+
+    classDef check fill:#fff4c2,stroke:#b58900,color:#000
+    classDef revert fill:#fde0e0,stroke:#c0392b,color:#000
+    classDef actor fill:#dbeafe,stroke:#2563eb,color:#000
+    classDef note fill:#e8f5e9,stroke:#2e7d32,color:#000
+    class P,C,A check
+    class R1,R2,R3 revert
+    class DEP,OWN,ANY actor
+    class NOTE note
+```
+
 ## Testing
 
 - **Unit tests** (`test/Vault.t.sol`): deposit and redeem, yield, deposit cap, pause, access control, and the inflation attack
@@ -60,10 +135,8 @@ docs/
 Requires [Foundry](https://book.getfoundry.sh/getting-started/installation).
 
 ```bash
-git clone https://github.com/BrianObonyo/defi-vault
+git clone --recurse-submodules https://github.com/BrianObonyo/defi-vault
 cd defi-vault
-forge install --shallow --no-git foundry-rs/forge-std@v1.9.6
-forge install --shallow --no-git OpenZeppelin/openzeppelin-contracts@v5.0.2
 forge build
 forge test
 ```
