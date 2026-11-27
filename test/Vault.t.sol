@@ -231,6 +231,33 @@ contract VaultTest is Test {
         vault.setDepositCap(1);
     }
 
+    function test_SetCapAboveMaxReverts() public {
+        // Read the constant first: vm.prank only applies to the very next call.
+        uint256 maxCap = vault.MAX_DEPOSIT_CAP();
+        uint256 tooHigh = maxCap + 1;
+
+        vm.prank(owner);
+        vm.expectRevert(abi.encodeWithSelector(Vault.DepositCapTooHigh.selector, tooHigh, maxCap));
+        vault.setDepositCap(tooHigh);
+    }
+
+    function test_ConstructorRejectsCapAboveMax() public {
+        uint256 tooHigh = type(uint256).max;
+        vm.expectRevert(
+            abi.encodeWithSelector(Vault.DepositCapTooHigh.selector, tooHigh, type(uint128).max)
+        );
+        new Vault(token, "Vault Share", "vMOCK", owner, tooHigh);
+    }
+
+    /// Regression: with an uncapped (uint256.max) cap, maxMint() used to revert on overflow.
+    function test_MaxMintDoesNotRevertAtMaxCap() public {
+        uint256 maxCap = vault.MAX_DEPOSIT_CAP();
+
+        vm.prank(owner);
+        vault.setDepositCap(maxCap);
+        assertGt(vault.maxMint(alice), 0);
+    }
+
     function test_SetCapEmitsEvent() public {
         vm.expectEmit(address(vault));
         emit Vault.DepositCapUpdated(CAP, 42);

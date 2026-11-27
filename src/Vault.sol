@@ -18,10 +18,16 @@ import {Pausable} from "@openzeppelin/contracts/utils/Pausable.sol";
 ///        so a pause can never trap user funds.
 ///      - Assumes a standard ERC-20 underlying: no fee-on-transfer, rebasing, or transfer hooks.
 contract Vault is ERC4626, Ownable, Pausable {
+    /// @notice Upper bound for the deposit cap. Keeps share conversion math far from uint256
+    ///         overflow, so maxMint() can never revert as ERC-4626 requires.
+    uint256 public constant MAX_DEPOSIT_CAP = type(uint128).max;
+
     /// @notice Maximum total assets the vault accepts. Deposits that would push it past this revert.
     uint256 public depositCap;
 
     event DepositCapUpdated(uint256 oldCap, uint256 newCap);
+
+    error DepositCapTooHigh(uint256 cap, uint256 maxCap);
 
     constructor(
         IERC20 asset_,
@@ -30,6 +36,9 @@ contract Vault is ERC4626, Ownable, Pausable {
         address owner_,
         uint256 depositCap_
     ) ERC20(name_, symbol_) ERC4626(asset_) Ownable(owner_) {
+        if (depositCap_ > MAX_DEPOSIT_CAP) {
+            revert DepositCapTooHigh(depositCap_, MAX_DEPOSIT_CAP);
+        }
         depositCap = depositCap_;
         emit DepositCapUpdated(0, depositCap_);
     }
@@ -51,6 +60,7 @@ contract Vault is ERC4626, Ownable, Pausable {
     /// @notice Change the deposit cap. Lowering it below current assets does not affect existing
     ///         depositors; it only blocks new deposits until assets fall under the cap.
     function setDepositCap(uint256 newCap) external onlyOwner {
+        if (newCap > MAX_DEPOSIT_CAP) revert DepositCapTooHigh(newCap, MAX_DEPOSIT_CAP);
         emit DepositCapUpdated(depositCap, newCap);
         depositCap = newCap;
     }

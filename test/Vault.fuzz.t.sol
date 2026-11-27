@@ -61,4 +61,27 @@ contract VaultFuzzTest is Test {
 
         assertLe(out, second, "late depositor extracted value");
     }
+
+    /// ERC-4626: maxDeposit and maxMint must never revert, whatever the cap and pool state.
+    function testFuzz_MaxFunctionsNeverRevert(uint256 cap, uint96 deposit_, uint96 donation)
+        public
+    {
+        uint256 maxCap = vault.MAX_DEPOSIT_CAP();
+        cap = bound(cap, 0, maxCap);
+        vm.prank(owner);
+        vault.setDepositCap(cap);
+
+        deposit_ = uint96(bound(deposit_, 0, cap < type(uint96).max ? cap : type(uint96).max));
+        if (deposit_ > 0) {
+            token.mint(alice, deposit_);
+            vm.prank(alice);
+            vault.deposit(deposit_, alice);
+        }
+        token.mint(address(vault), donation);
+
+        vault.maxDeposit(alice);
+        vault.maxMint(alice);
+        vault.maxWithdraw(alice);
+        vault.maxRedeem(alice);
+    }
 }
