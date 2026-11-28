@@ -162,6 +162,8 @@ Requires [Foundry](https://book.getfoundry.sh/getting-started/installation).
 ```bash
 git clone --recurse-submodules https://github.com/BrianObonyo/defi-vault
 cd defi-vault
+forge install --shallow --no-git foundry-rs/forge-std@v1.9.6
+forge install --shallow --no-git OpenZeppelin/openzeppelin-contracts@v5.0.2
 forge build
 forge test
 ```

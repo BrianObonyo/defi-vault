@@ -19,6 +19,11 @@ jobs:
       - name: Install Foundry
         uses: foundry-rs/foundry-toolchain@v1
 
+      - name: Install dependencies
+        run: |
+          forge install --shallow --no-git foundry-rs/forge-std@v1.9.6
+          forge install --shallow --no-git OpenZeppelin/openzeppelin-contracts@v5.0.2
+
       - name: Build
         run: forge build --sizes
 
