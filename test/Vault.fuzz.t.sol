@@ -53,6 +53,9 @@ contract VaultFuzzTest is Test {
 
         token.mint(address(vault), yield_);
 
+        // A deposit that would mint zero shares reverts by design (see ZeroShares). Skip those.
+        vm.assume(vault.previewDeposit(second) > 0);
+
         token.mint(alice, second);
         vm.startPrank(alice);
         uint256 shares = vault.deposit(second, alice);

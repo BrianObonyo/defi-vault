@@ -55,7 +55,7 @@ contract VaultHandler is Test {
     function deposit(uint256 actorSeed, uint256 amount) external trackPrice {
         address actor = actors[actorSeed % actors.length];
         amount = bound(amount, 0, _min(token.balanceOf(actor), vault.maxDeposit(actor)));
-        if (amount == 0) return;
+        if (amount == 0 || vault.previewDeposit(amount) == 0) return; // zero-share deposits revert
 
         vm.prank(actor);
         vault.deposit(amount, actor);
