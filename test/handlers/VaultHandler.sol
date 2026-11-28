@@ -13,6 +13,7 @@ contract VaultHandler is Test {
     Vault public immutable vault;
     MockToken public immutable token;
     address public immutable owner;
+    address public immutable treasury;
 
     address[] public actors;
 
@@ -27,6 +28,7 @@ contract VaultHandler is Test {
         vault = vault_;
         token = token_;
         owner = owner_;
+        treasury = makeAddr("treasury");
 
         for (uint256 i = 0; i < actorCount; i++) {
             address actor = makeAddr(string.concat("actor", vm.toString(i)));
@@ -41,15 +43,24 @@ contract VaultHandler is Test {
         return actors.length;
     }
 
-    /// Share price is (totalAssets + 1) / (totalSupply + 10**offset). Rounding always favors the
-    /// vault, so no action may ever lower it.
+    /// Effective share price is (totalAssets + 1) / (supply + pendingFeeShares + 10**offset). It
+    /// counts fee shares that are owed but not minted yet, so settling a fee must not move it, and
+    /// rounding always favors the vault, so no action may ever lower it.
+    ///
+    /// One exception, found by this very invariant: fee shares are whole numbers rounded down, so
+    /// when a fee is active an action can release the recipient's rounding slack and mint one extra
+    /// fee share. That can lower the effective price by at most one share's worth. We allow exactly
+    /// one share of slack when a fee is active, and none when it is not. See docs/FINDINGS.md.
     modifier trackPrice() {
         uint256 a0 = vault.totalAssets();
-        uint256 s0 = vault.totalSupply();
+        uint256 s0 = vault.totalSupply() + vault.pendingFeeShares();
+        bool feeOn = vault.feeBps() > 0;
         _;
+        feeOn = feeOn || vault.feeBps() > 0;
         uint256 a1 = vault.totalAssets();
-        uint256 s1 = vault.totalSupply();
-        if ((a1 + 1) * (s0 + OFFSET) < (a0 + 1) * (s1 + OFFSET)) priceDecreased = true;
+        uint256 s1 = vault.totalSupply() + vault.pendingFeeShares();
+        uint256 slack = feeOn ? 1 : 0;
+        if ((a1 + 1) * (s0 + OFFSET) < (a0 + 1) * (s1 + OFFSET - slack)) priceDecreased = true;
     }
 
     function deposit(uint256 actorSeed, uint256 amount) external trackPrice {
@@ -110,6 +121,15 @@ contract VaultHandler is Test {
         vm.prank(owner);
         vault.setDepositCap(newCap);
         calls["setCap"]++;
+    }
+
+    /// Owner changes the fee rate at random. Past yield must settle at the old rate without
+    /// moving the effective share price.
+    function setFee(uint256 newFeeBps) external trackPrice {
+        newFeeBps = bound(newFeeBps, 0, vault.MAX_FEE_BPS());
+        vm.prank(owner);
+        vault.setFee(newFeeBps, treasury);
+        calls["setFee"]++;
     }
 
     function togglePause() external {

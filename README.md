@@ -15,11 +15,12 @@ Code that holds a shared pool of money has to be right before it ships, because 
 - **Deposit:** put in tokens, receive shares
 - **Withdraw / redeem:** hand shares back, get tokens back
 - **Yield:** when the pool earns, each share is worth more, so depositors earn without the share count changing
+- **Performance fee:** the owner can charge up to 20% of the yield, and only the yield, never deposits. It is taken by minting shares to a fee recipient, so no tokens ever leave the vault. Pending fee shares are built into every price calculation, so previews, limits and slippage checks stay accurate. Changing the fee first settles earlier yield at the old rate, and it is never applied retroactively
 - **Deposit cap:** the owner sets a maximum for total assets in the pool. Deposits past it revert. The cap itself is bounded at `uint128` max so the share math can never overflow
 - **Pause:** the owner can stop new deposits and mints. Withdrawals always stay open, so a pause can't trap anyone's funds
 - **First-depositor protection:** the vault uses a decimals offset (virtual shares), which stops an early depositor from inflating the share price to steal from later ones. A test covers this, and it fails if the offset is removed
 - **Zero-share protection:** a deposit that would mint no shares reverts instead of taking tokens for nothing
-- **Slippage limits:** `depositWithMinShares` and `redeemWithMinAssets` revert if the price moved against you, since ERC-4626 has no slippage argument of its own
+- **Slippage limits:** `depositWithMinShares`, `mintWithMaxAssets`, `withdrawWithMaxShares` and `redeemWithMinAssets` revert if the price moved against you, since ERC-4626 has no slippage argument of its own
 - **Reentrancy guard:** every deposit, mint, withdraw and redeem is guarded, and tested against a hostile token that calls back mid-transfer
 - **Unsupported tokens are rejected:** a fee-on-transfer token makes the deposit revert instead of silently diluting everyone
 - **Safer ownership:** two-step handover (`Ownable2Step`) and renouncing is disabled, so a typo can't lose control of the vault
@@ -33,6 +34,7 @@ flowchart TB
     DEP(["Depositor"])
     OWN(["Owner"])
     ANY(["Anyone"])
+    TREAS(["Fee recipient"])
 
     subgraph VAULT["Vault contract (ERC-4626)"]
         GUARD["Reentrancy guard wraps every deposit, mint, withdraw and redeem"]
@@ -41,6 +43,7 @@ flowchart TB
             P{"Paused?"}
             C{"Within deposit cap?"}
             Z{"Mints at least 1 share?"}
+            FEE1["Settle pending fee: mint fee shares to recipient"]
             PULL["Pull tokens from depositor"]
             MINT["Mint shares"]
             F{"Vault received exactly the amount asked?"}
@@ -51,6 +54,7 @@ flowchart TB
 
         subgraph WITHDRAWPATH["Withdraw and redeem path"]
             A{"Enough shares or allowance?"}
+            FEE2["Settle pending fee: mint fee shares to recipient"]
             BURN["Burn shares"]
             SEND["Send tokens to receiver"]
         end
@@ -58,6 +62,7 @@ flowchart TB
         subgraph ADMIN["Owner controls"]
             PAUSE["pause / unpause"]
             CAP["setDepositCap (max uint128)"]
+            SETFEE["setFee (max 20%): settles old gains at the old rate first"]
             HAND["transferOwnership, then new owner must acceptOwnership (renounce disabled)"]
         end
     end
@@ -75,7 +80,8 @@ flowchart TB
     C -->|"No"| R2
     C -->|"Yes"| Z
     Z -->|"No"| R4
-    Z -->|"Yes"| PULL
+    Z -->|"Yes"| FEE1
+    FEE1 --> PULL
     PULL -->|"tokens in"| POOL
     PULL --> MINT
     MINT --> F
@@ -84,19 +90,25 @@ flowchart TB
 
     DEP -->|"3. redeem or withdraw"| A
     A -->|"No"| R3
-    A -->|"Yes"| BURN
+    A -->|"Yes"| FEE2
+    FEE2 --> BURN
     BURN --> SEND
     POOL -->|"tokens out"| SEND
     SEND -->|"4. tokens (plus yield)"| DEP
 
     ANY -.->|"donation or yield: tokens sent directly"| POOL
-    POOL -.->|"more assets, same shares: price rises"| PRICE
+    POOL -.->|"yield: price rises, fee takes its cut as shares"| PRICE
     PRICE -.->|"sets how many shares or tokens you get"| MINT
     PRICE -.->|"sets how many shares or tokens you get"| SEND
 
     OWN -->|"admin only"| PAUSE
     OWN -->|"admin only"| CAP
+    OWN -->|"admin only"| SETFEE
     OWN -->|"admin only"| HAND
+    FEE1 -.->|"fee shares"| TREAS
+    FEE2 -.->|"fee shares"| TREAS
+    SETFEE -.->|"sets rate for"| FEE1
+    SETFEE -.->|"sets rate for"| FEE2
     PAUSE -.->|"blocks"| P
     CAP -.->|"limits"| C
     NOTE -.-> A
@@ -109,7 +121,7 @@ flowchart TB
     classDef note fill:#e8f5e9,stroke:#2e7d32,color:#000
     class P,C,Z,F,A check
     class R1,R2,R3,R4,R5 revert
-    class DEP,OWN,ANY actor
+    class DEP,OWN,ANY,TREAS actor
     class NOTE,GUARD note
 ```
 
@@ -117,13 +129,14 @@ flowchart TB
 
 - **Unit tests** (`test/Vault.t.sol`): deposit and redeem, yield, deposit cap, pause, access control, and the inflation attack
 - **Hardening tests** (`test/Vault.hardening.t.sol`): two-step ownership, zero-share and slippage protection, reentrancy through a hostile token, and fee-on-transfer rejection. The hostile tokens live in `test/mocks/`
+- **Fee tests** (`test/Vault.fees.t.sol`): the fee is taken on yield only, never on principal, never retroactively, previews match real results while a fee is pending, settling a fee never changes anyone's share value, plus a fuzz test that the recipient gets at most the exact fee
 - **Fuzz tests** (`test/Vault.fuzz.t.sol`): deposit/redeem round trips, late-depositor behaviour, and `max*` functions never reverting, across random inputs
-- **Invariant tests** (`test/Vault.invariant.t.sol`, handler in `test/handlers/`): random sequences of deposits, mints, withdrawals, redemptions, donations, cap changes and pause toggles, checking that these always hold: accounting matches the tokens held, the vault is solvent, share balances add up to total supply, and the share price never decreases
-- **Static analysis:** Slither 0.11.6 with default detectors reports 0 results. One false positive is annotated in the code (details in `docs/FINDINGS.md`)
+- **Invariant tests** (`test/Vault.invariant.t.sol`, handler in `test/handlers/`): random sequences of deposits, mints, withdrawals, redemptions, donations, cap changes, fee changes and pause toggles, checking that these always hold: accounting matches the tokens held, the vault is solvent (counting fee shares owed), share balances add up to total supply, the fee never exceeds its maximum, and the effective share price never decreases
+- **Static analysis:** Slither 0.11.6 with default detectors reports 0 results. One false positive is annotated in the code, and one real finding was fixed (details in `docs/FINDINGS.md`)
 
-Results: 43 tests passing (21 unit, 13 hardening, 3 fuzz at 1000 runs each, 5 invariants at 256 runs of depth 100, plus a call-count check that confirms every action actually executes). Coverage is 100% on `src/` (lines, statements, branches, functions).
+Results: 68 tests passing (21 unit, 13 hardening, 24 fee, 3 fuzz at 1000 runs each, 6 invariants at 256 runs of depth 100, plus a call-count check that confirms every action actually executes). Coverage is 100% on `src/` (lines, statements, branches, functions).
 
-I also checked the tests by breaking the code on purpose: flipping redeem rounding made two invariants fail, and removing each hardening feature in turn made at least one test fail.
+I also checked the tests by breaking the code on purpose. Flipping redeem rounding made two invariants fail, removing each hardening feature made at least one test fail, and eleven breakages of the fee code were each caught. One of those initially slipped through, which exposed a missing test that I then added. The invariant suite also found a rounding effect in the fee that I had not predicted; both are written up in `docs/FINDINGS.md`.
 
 ## Security
 
@@ -136,11 +149,12 @@ This code has not been audited. Don't use it with real funds.
 
 ```
 src/
-  Vault.sol            # ERC-4626 vault: cap, pause, guards, slippage entry points
+  Vault.sol            # ERC-4626 vault: fee, cap, pause, guards, slippage entry points
   MockToken.sol        # test token with an open mint (testnet use only)
 test/
   Vault.t.sol
   Vault.hardening.t.sol
+  Vault.fees.t.sol
   Vault.fuzz.t.sol
   Vault.invariant.t.sol
   handlers/VaultHandler.sol
@@ -185,10 +199,10 @@ Deployed to `TODO` (e.g. Base Sepolia) and verified on the block explorer.
 
 ## Limitations
 
-- Yield is simulated by sending tokens straight to the vault, with no real strategy integration
+- Yield is simulated by sending tokens straight to the vault, with no real strategy integration. Losses and high-water-mark fees are not modelled
 - Single asset. Standard ERC-20s only: rebasing tokens and tokens that can blacklist the vault are not supported and not tested
-- The owner can pause deposits and change the cap, which is a trust assumption. For anything beyond a testnet the owner should be a multisig behind a timelock
-- `mint` and `withdraw` have no slippage-protected variants
+- The owner can pause deposits, change the cap, and change the fee, which is a trust assumption. Fee changes take effect immediately, with no timelock. For anything beyond a testnet the owner should be a multisig behind a timelock
+- The effective share price can dip by at most one fee share's worth when a fee rounding boundary is crossed (see `docs/FINDINGS.md`)
 - Testing gives confidence, not a formal proof
 - `TODO` anything else I find
 
@@ -199,6 +213,7 @@ Deployed to `TODO` (e.g. Base Sepolia) and verified on the block explorer.
 - [x] Slither and coverage
 - [x] Threat model
 - [x] Hardening: reentrancy guard, fee-on-transfer rejection, zero-share and slippage protection, two-step ownership
+- [x] Performance fee with fee-aware previews and slippage variants for all four flows
 - [ ] Testnet deployment and verification
 - [ ] Stretch: constant-product AMM with its own invariant suite
 

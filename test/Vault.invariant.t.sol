@@ -20,6 +20,12 @@ contract VaultInvariantTest is Test {
         vault = new Vault(token, "Vault Share", "vMOCK", owner, 1e30);
         handler = new VaultHandler(vault, token, owner, 3);
 
+        // Start with a 10% fee so fee settlement is exercised in every run. The handler also
+        // changes the rate at random.
+        address treasury = handler.treasury(); // read first: vm.prank only covers the next call
+        vm.prank(owner);
+        vault.setFee(1_000, treasury);
+
         targetContract(address(handler));
     }
 
@@ -36,21 +42,30 @@ contract VaultInvariantTest is Test {
         );
     }
 
-    /// If every shareholder redeemed at once, the vault could pay everyone.
+    /// If every shareholder redeemed at once, the vault could pay everyone, including fee shares
+    /// that are owed but not minted yet.
     function invariant_VaultIsSolvent() public view {
-        assertLe(vault.previewRedeem(vault.totalSupply()), vault.totalAssets());
+        uint256 allShares = vault.totalSupply() + vault.pendingFeeShares();
+        assertLe(vault.previewRedeem(allShares), vault.totalAssets());
     }
 
-    /// Share balances across all users add up to total supply (no shares created from nothing).
+    /// Share balances across all users and the fee recipient add up to total supply (no shares
+    /// created from nothing).
     function invariant_SharesAddUp() public view {
-        uint256 sum;
+        uint256 sum = vault.balanceOf(handler.treasury());
         for (uint256 i = 0; i < handler.actorsLength(); i++) {
             sum += vault.balanceOf(handler.actors(i));
         }
         assertEq(sum, vault.totalSupply());
     }
 
-    /// No action ever lowers the share price (rounding always favors the vault).
+    /// The fee can never be set above the hard maximum.
+    function invariant_FeeNeverExceedsMax() public view {
+        assertLe(vault.feeBps(), vault.MAX_FEE_BPS());
+    }
+
+    /// No action ever lowers the effective share price (rounding favors the vault, and settling
+    /// a fee must not move the price).
     function invariant_SharePriceNeverDecreases() public view {
         assertFalse(handler.priceDecreased());
     }
@@ -63,6 +78,7 @@ contract VaultInvariantTest is Test {
         console.log("redeem     ", handler.calls("redeem"));
         console.log("donate     ", handler.calls("donate"));
         console.log("setCap     ", handler.calls("setCap"));
+        console.log("setFee     ", handler.calls("setFee"));
         console.log("togglePause", handler.calls("togglePause"));
     }
 }
