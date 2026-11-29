@@ -9,8 +9,11 @@ import {MockToken} from "../src/MockToken.sol";
 import {ReentrantToken} from "./mocks/ReentrantToken.sol";
 import {FeeOnTransferToken} from "./mocks/FeeOnTransferToken.sol";
 
-/// Tests for the hardening features: two-step ownership, slippage entry points, zero-share
-/// protection, reentrancy guard and fee-on-transfer rejection.
+/// @title VaultHardeningTest
+/// @author Brian Obonyo (https://github.com/BrianObonyo)
+/// @notice Tests for the safety features added on top of plain ERC-4626: two-step ownership,
+///         zero-share protection, slippage entry points, the reentrancy guard (using a hostile
+///         token that calls back mid-transfer) and fee-on-transfer rejection.
 contract VaultHardeningTest is Test {
     MockToken internal token;
     Vault internal vault;

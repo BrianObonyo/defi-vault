@@ -6,7 +6,12 @@ import {Ownable} from "@openzeppelin/contracts/access/Ownable.sol";
 import {Vault} from "../src/Vault.sol";
 import {MockToken} from "../src/MockToken.sol";
 
-/// Performance fee: charged only on yield, settled by minting shares, and invisible to previews.
+/// @title VaultFeesTest
+/// @author Brian Obonyo (https://github.com/BrianObonyo)
+/// @notice The performance fee itself: charged on yield only (never on principal, never
+///         retroactively), settled by minting shares, and invisible to previews and limits.
+/// @dev How the fee is proposed, delayed and executed is tested in Vault.timelock.t.sol. The
+///      `_setFee` helper here walks that flow so each test can start with an active fee.
 contract VaultFeesTest is Test {
     MockToken internal token;
     Vault internal vault;
@@ -32,9 +37,20 @@ contract VaultFeesTest is Test {
         token.approve(address(vault), type(uint256).max);
     }
 
+    /// Turn the fee on (or change it) the way production must: propose, wait out the delay,
+    /// then execute. Used by tests that need an active fee and aren't testing the timelock itself.
     function _setFee(uint256 bps) internal {
-        vm.prank(owner);
-        vault.setFee(bps, treasury);
+        _setFee(bps, treasury);
+    }
+
+    function _setFee(uint256 bps, address recipient) internal {
+        // Read the constant first: vm.prank/startPrank would be used up by this view call.
+        uint256 delay = vault.FEE_CHANGE_DELAY();
+        vm.startPrank(owner);
+        vault.proposeFee(bps, recipient);
+        vm.warp(block.timestamp + delay);
+        vault.executeFee();
+        vm.stopPrank();
     }
 
     function _value(address who) internal view returns (uint256) {
@@ -51,35 +67,10 @@ contract VaultFeesTest is Test {
         assertEq(vault.pendingFeeShares(), 0);
     }
 
-    function test_OnlyOwnerCanSetFee() public {
-        vm.prank(alice);
-        vm.expectRevert(abi.encodeWithSelector(Ownable.OwnableUnauthorizedAccount.selector, alice));
-        vault.setFee(TEN_PERCENT, treasury);
-    }
-
-    function test_SetFeeAboveMaxReverts() public {
-        uint256 maxFee = vault.MAX_FEE_BPS();
-        vm.prank(owner);
-        vm.expectRevert(abi.encodeWithSelector(Vault.FeeTooHigh.selector, maxFee + 1, maxFee));
-        vault.setFee(maxFee + 1, treasury);
-    }
-
     function test_SetFeeAtMaxSucceeds() public {
         uint256 maxFee = vault.MAX_FEE_BPS();
         _setFee(maxFee);
         assertEq(vault.feeBps(), maxFee);
-    }
-
-    function test_NonZeroFeeNeedsRecipient() public {
-        vm.prank(owner);
-        vm.expectRevert(Vault.ZeroFeeRecipient.selector);
-        vault.setFee(TEN_PERCENT, address(0));
-    }
-
-    function test_SetFeeEmitsEvent() public {
-        vm.expectEmit(address(vault));
-        emit Vault.FeeUpdated(0, TEN_PERCENT, address(0), treasury);
-        _setFee(TEN_PERCENT);
     }
 
     // ---------------------------------------------------------------------
@@ -149,7 +140,7 @@ contract VaultFeesTest is Test {
 
         // 100 tokens of fresh yield, all of it should carry the 10% fee.
         token.mint(address(vault), 100e18);
-        _setFee(TEN_PERCENT);
+        vault.settleFee();
 
         assertApproxEqAbs(_value(treasury), 10e18, 1e12);
     }
@@ -173,18 +164,18 @@ contract VaultFeesTest is Test {
         vault.deposit(1_000e18, alice);
 
         token.mint(address(vault), 100e18);
-        _setFee(TEN_PERCENT); // settles round one
+        vault.settleFee(); // settles round one
         uint256 afterRoundOne = vault.balanceOf(treasury);
 
         // No new yield: nothing more to charge.
         assertEq(vault.pendingFeeShares(), 0);
-        _setFee(TEN_PERCENT);
+        vault.settleFee();
         assertEq(vault.balanceOf(treasury), afterRoundOne);
 
         // New yield: more fee shares.
         token.mint(address(vault), 50e18);
         assertGt(vault.pendingFeeShares(), 0);
-        _setFee(TEN_PERCENT);
+        vault.settleFee();
         assertGt(vault.balanceOf(treasury), afterRoundOne);
     }
 
@@ -216,7 +207,7 @@ contract VaultFeesTest is Test {
         uint256 before_ = vault.convertToAssets(shares);
         assertGt(vault.pendingFeeShares(), 0);
 
-        _setFee(TEN_PERCENT); // forces settlement
+        vault.settleFee(); // forces settlement
 
         assertEq(vault.pendingFeeShares(), 0);
         assertEq(vault.convertToAssets(shares), before_);
@@ -265,7 +256,7 @@ contract VaultFeesTest is Test {
 
         // Switch the fee off: the 100 already earned is still charged at 10%.
         vm.prank(owner);
-        vault.setFee(0, treasury);
+        vault.decreaseFee(0);
         assertApproxEqAbs(_value(treasury), 10e18, 1e12);
 
         // Further yield is free of fee.
@@ -282,8 +273,7 @@ contract VaultFeesTest is Test {
         vault.deposit(1_000e18, alice);
         token.mint(address(vault), 100e18);
 
-        vm.prank(owner);
-        vault.setFee(TEN_PERCENT, bob); // new recipient
+        _setFee(TEN_PERCENT, bob); // new recipient: propose, wait, execute
 
         assertApproxEqAbs(_value(treasury), 10e18, 1e12);
         assertEq(vault.balanceOf(bob), 0, "new recipient gets nothing for past yield");
@@ -301,7 +291,7 @@ contract VaultFeesTest is Test {
         uint256 bobShares = vault.deposit(2_000e18, bob);
         token.mint(address(vault), 300e18);
 
-        _setFee(TEN_PERCENT);
+        vault.settleFee();
         uint256 treasuryShares = vault.balanceOf(treasury);
 
         vm.prank(treasury);
@@ -387,7 +377,7 @@ contract VaultFeesTest is Test {
 
         _setFee(bps);
         token.mint(address(vault), yield_);
-        _setFee(bps); // settle
+        vault.settleFee();
 
         uint256 expectedFee = (yield_ * bps) / 10_000;
         uint256 treasuryValue = _value(treasury);

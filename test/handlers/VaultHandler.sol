@@ -5,8 +5,13 @@ import {Test} from "forge-std/Test.sol";
 import {Vault} from "../../src/Vault.sol";
 import {MockToken} from "../../src/MockToken.sol";
 
-/// @dev Drives the vault with random but valid actions during invariant runs and keeps ghost
-///      variables (independent bookkeeping) that the invariants compare against the vault.
+/// @title VaultHandler
+/// @author Brian Obonyo (https://github.com/BrianObonyo)
+/// @notice Drives the vault with random but valid actions during invariant runs.
+/// @dev Plays several users and the owner. Each action bounds its random inputs to values the
+///      vault would accept, so runs spend their time exercising the vault instead of hitting
+///      pointless reverts. It also keeps "ghost" variables: independent bookkeeping that the
+///      invariants compare against the vault's own numbers.
 contract VaultHandler is Test {
     uint256 internal constant OFFSET = 1e6; // 10 ** Vault._decimalsOffset()
 
@@ -17,11 +22,18 @@ contract VaultHandler is Test {
 
     address[] public actors;
 
+    /// @dev Total assets users have put in through deposit() and mint().
     uint256 public ghostDeposited;
+    /// @dev Total assets users have taken out through withdraw() and redeem().
     uint256 public ghostWithdrawn;
+    /// @dev Total tokens sent straight to the vault. Stands in for yield (and for donation attacks).
     uint256 public ghostDonated;
+    /// @dev Set to true if any action lowered the effective share price by more than the allowed
+    ///      fee-rounding slack. The invariant suite asserts it stays false.
     bool public priceDecreased;
 
+    /// @dev How many times each action actually ran. Lets a test confirm the run is exercising the
+    ///      vault and not just reverting.
     mapping(bytes32 => uint256) public calls;
 
     constructor(Vault vault_, MockToken token_, address owner_, uint256 actorCount) {
@@ -123,13 +135,27 @@ contract VaultHandler is Test {
         calls["setCap"]++;
     }
 
-    /// Owner changes the fee rate at random. Past yield must settle at the old rate without
-    /// moving the effective share price.
-    function setFee(uint256 newFeeBps) external trackPrice {
+    /// Owner changes the fee rate at random, the way production has to: a lower fee takes effect
+    /// at once, a higher fee goes through propose, wait, execute. Earlier yield must settle at
+    /// the old rate without moving the effective share price.
+    function changeFee(uint256 newFeeBps) external trackPrice {
         newFeeBps = bound(newFeeBps, 0, vault.MAX_FEE_BPS());
-        vm.prank(owner);
-        vault.setFee(newFeeBps, treasury);
-        calls["setFee"]++;
+        uint256 current = vault.feeBps();
+        if (newFeeBps == current) return;
+
+        if (newFeeBps < current) {
+            vm.prank(owner);
+            vault.decreaseFee(newFeeBps);
+            calls["decreaseFee"]++;
+        } else {
+            uint256 delay = vault.FEE_CHANGE_DELAY(); // read first: prank covers only one call
+            vm.prank(owner);
+            vault.proposeFee(newFeeBps, treasury);
+            vm.warp(block.timestamp + delay);
+            vm.prank(owner);
+            vault.executeFee();
+            calls["raiseFee"]++;
+        }
     }
 
     function togglePause() external {

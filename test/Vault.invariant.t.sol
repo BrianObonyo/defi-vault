@@ -6,8 +6,13 @@ import {Vault} from "../src/Vault.sol";
 import {MockToken} from "../src/MockToken.sol";
 import {VaultHandler} from "./handlers/VaultHandler.sol";
 
-/// Properties that must hold after ANY sequence of deposits, mints, withdrawals, redemptions,
-/// donations, cap changes and pause toggles.
+/// @title VaultInvariantTest
+/// @author Brian Obonyo (https://github.com/BrianObonyo)
+/// @notice Properties that must hold after ANY sequence of actions.
+/// @dev How it works: Foundry repeatedly calls random functions on `VaultHandler` (deposit, mint,
+///      withdraw, redeem, donate, change cap, change fee, pause). After each random sequence it
+///      runs every `invariant_*` function below, and every one of them must pass. A failure
+///      prints the exact sequence of calls that broke the rule.
 contract VaultInvariantTest is Test {
     MockToken internal token;
     Vault internal vault;
@@ -22,9 +27,14 @@ contract VaultInvariantTest is Test {
 
         // Start with a 10% fee so fee settlement is exercised in every run. The handler also
         // changes the rate at random.
-        address treasury = handler.treasury(); // read first: vm.prank only covers the next call
-        vm.prank(owner);
-        vault.setFee(1_000, treasury);
+        // Read these first: vm.prank/startPrank would be used up by the view calls.
+        address treasury = handler.treasury();
+        uint256 delay = vault.FEE_CHANGE_DELAY();
+        vm.startPrank(owner);
+        vault.proposeFee(1_000, treasury);
+        vm.warp(block.timestamp + delay);
+        vault.executeFee();
+        vm.stopPrank();
 
         targetContract(address(handler));
     }
@@ -78,7 +88,8 @@ contract VaultInvariantTest is Test {
         console.log("redeem     ", handler.calls("redeem"));
         console.log("donate     ", handler.calls("donate"));
         console.log("setCap     ", handler.calls("setCap"));
-        console.log("setFee     ", handler.calls("setFee"));
+        console.log("raiseFee   ", handler.calls("raiseFee"));
+        console.log("decreaseFee", handler.calls("decreaseFee"));
         console.log("togglePause", handler.calls("togglePause"));
     }
 }

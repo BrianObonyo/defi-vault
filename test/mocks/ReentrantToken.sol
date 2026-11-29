@@ -3,8 +3,12 @@ pragma solidity 0.8.24;
 
 import {ERC20} from "@openzeppelin/contracts/token/ERC20/ERC20.sol";
 
-/// @dev TEST ONLY. ERC-20 that, once armed, makes one arbitrary low-level call to a target in the
-///      middle of its first transfer between two real accounts, like an ERC-777 style hook.
+/// @title ReentrantToken
+/// @author Brian Obonyo (https://github.com/BrianObonyo)
+/// @notice A hostile ERC-20 used to test the vault's reentrancy guard.
+/// @dev TEST ONLY. Once armed, it makes one arbitrary low-level call to a target in the middle of
+///      its first transfer between two real accounts, like an ERC-777 style transfer hook. The
+///      result of that call is recorded so a test can check it failed for the right reason.
 contract ReentrantToken is ERC20 {
     address public hookTarget;
     bytes public hookData;

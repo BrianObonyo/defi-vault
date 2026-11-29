@@ -5,6 +5,11 @@ import {Test} from "forge-std/Test.sol";
 import {Vault} from "../src/Vault.sol";
 import {MockToken} from "../src/MockToken.sol";
 
+/// @title VaultFuzzTest
+/// @author Brian Obonyo (https://github.com/BrianObonyo)
+/// @notice Property tests with random inputs. Foundry runs each test many times with different
+///         values: a deposit/redeem round trip never pays out more than was put in, a late
+///         depositor can't extract earlier yield, and the max* functions never revert.
 contract VaultFuzzTest is Test {
     MockToken internal token;
     Vault internal vault;

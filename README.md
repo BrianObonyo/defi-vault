@@ -6,6 +6,8 @@ People put tokens into the pool, get shares that track their slice of it, and ca
 
 Built with Solidity and Foundry on top of OpenZeppelin v5. Status: in progress, and `TODO` marks what isn't done yet.
 
+Author: [Brian Obonyo](https://github.com/BrianObonyo)
+
 ## Why I built it
 
 Code that holds a shared pool of money has to be right before it ships, because a deployed contract can't be quietly patched. Vault bugs like share inflation, rounding errors and reentrancy have drained real funds. So most of this repo is testing and documentation rather than features: I wanted to show how I know the pool is safe, not just that it works.
@@ -15,7 +17,7 @@ Code that holds a shared pool of money has to be right before it ships, because 
 - **Deposit:** put in tokens, receive shares
 - **Withdraw / redeem:** hand shares back, get tokens back
 - **Yield:** when the pool earns, each share is worth more, so depositors earn without the share count changing
-- **Performance fee:** the owner can charge up to 20% of the yield, and only the yield, never deposits. It is taken by minting shares to a fee recipient, so no tokens ever leave the vault. Pending fee shares are built into every price calculation, so previews, limits and slippage checks stay accurate. Changing the fee first settles earlier yield at the old rate, and it is never applied retroactively
+- **Performance fee:** the owner can charge up to 20% of the yield, and only the yield, never deposits. It is taken by minting shares to a fee recipient, so no tokens ever leave the vault. Pending fee shares are built into every price calculation, so previews, limits and slippage checks stay accurate. Anything that could hurt depositors (a higher fee, a new recipient) must be announced with `proposeFee` and wait 2 days before `executeFee`, so depositors have time to leave. Lowering the fee is instant. Earlier yield always settles at the old rate, so a change is never applied retroactively
 - **Deposit cap:** the owner sets a maximum for total assets in the pool. Deposits past it revert. The cap itself is bounded at `uint128` max so the share math can never overflow
 - **Pause:** the owner can stop new deposits and mints. Withdrawals always stay open, so a pause can't trap anyone's funds
 - **First-depositor protection:** the vault uses a decimals offset (virtual shares), which stops an early depositor from inflating the share price to steal from later ones. A test covers this, and it fails if the offset is removed
@@ -37,7 +39,7 @@ flowchart TB
     TREAS(["Fee recipient"])
 
     subgraph VAULT["Vault contract (ERC-4626)"]
-        GUARD["Reentrancy guard wraps every deposit, mint, withdraw and redeem"]
+        GUARD["Reentrancy guard wraps every deposit, mint, withdraw, redeem and fee operation"]
 
         subgraph DEPOSITPATH["Deposit and mint path"]
             P{"Paused?"}
@@ -62,7 +64,10 @@ flowchart TB
         subgraph ADMIN["Owner controls"]
             PAUSE["pause / unpause"]
             CAP["setDepositCap (max uint128)"]
-            SETFEE["setFee (max 20%): settles old gains at the old rate first"]
+            PROPOSE["proposeFee: announce a new rate or recipient (max 20%)"]
+            EXEC["executeFee: only after the 2 day wait, settles old gains first"]
+            DECR["decreaseFee: instant, can only lower the fee"]
+            SETTLE["settleFee: anyone can trigger fee settlement"]
             HAND["transferOwnership, then new owner must acceptOwnership (renounce disabled)"]
         end
     end
@@ -103,12 +108,18 @@ flowchart TB
 
     OWN -->|"admin only"| PAUSE
     OWN -->|"admin only"| CAP
-    OWN -->|"admin only"| SETFEE
+    OWN -->|"admin only"| PROPOSE
+    PROPOSE -->|"wait 2 days"| EXEC
+    OWN -->|"admin only"| DECR
+    ANY -->|"public"| SETTLE
     OWN -->|"admin only"| HAND
     FEE1 -.->|"fee shares"| TREAS
     FEE2 -.->|"fee shares"| TREAS
-    SETFEE -.->|"sets rate for"| FEE1
-    SETFEE -.->|"sets rate for"| FEE2
+    EXEC -.->|"sets rate for"| FEE1
+    EXEC -.->|"sets rate for"| FEE2
+    DECR -.->|"lowers rate for"| FEE1
+    DECR -.->|"lowers rate for"| FEE2
+    SETTLE -.->|"mints pending fee shares"| TREAS
     PAUSE -.->|"blocks"| P
     CAP -.->|"limits"| C
     NOTE -.-> A
@@ -130,13 +141,14 @@ flowchart TB
 - **Unit tests** (`test/Vault.t.sol`): deposit and redeem, yield, deposit cap, pause, access control, and the inflation attack
 - **Hardening tests** (`test/Vault.hardening.t.sol`): two-step ownership, zero-share and slippage protection, reentrancy through a hostile token, and fee-on-transfer rejection. The hostile tokens live in `test/mocks/`
 - **Fee tests** (`test/Vault.fees.t.sol`): the fee is taken on yield only, never on principal, never retroactively, previews match real results while a fee is pending, settling a fee never changes anyone's share value, plus a fuzz test that the recipient gets at most the exact fee
+- **Fee timelock tests** (`test/Vault.timelock.t.sol`): a change can't be executed early, can only be executed once, re-proposing restarts the clock, an instant decrease can never raise the fee, only the owner can act, and a hostile token can't call `settleFee` in the middle of a deposit
 - **Fuzz tests** (`test/Vault.fuzz.t.sol`): deposit/redeem round trips, late-depositor behaviour, and `max*` functions never reverting, across random inputs
-- **Invariant tests** (`test/Vault.invariant.t.sol`, handler in `test/handlers/`): random sequences of deposits, mints, withdrawals, redemptions, donations, cap changes, fee changes and pause toggles, checking that these always hold: accounting matches the tokens held, the vault is solvent (counting fee shares owed), share balances add up to total supply, the fee never exceeds its maximum, and the effective share price never decreases
-- **Static analysis:** Slither 0.11.6 with default detectors reports 0 results. One false positive is annotated in the code, and one real finding was fixed (details in `docs/FINDINGS.md`)
+- **Invariant tests** (`test/Vault.invariant.t.sol`, handler in `test/handlers/`): random sequences of deposits, mints, withdrawals, redemptions, donations, cap changes, fee changes (raised through the real propose-wait-execute path) and pause toggles, checking that these always hold: accounting matches the tokens held, the vault is solvent (counting fee shares owed), share balances add up to total supply, the fee never exceeds its maximum, and the effective share price never decreases
+- **Static analysis:** Slither 0.11.6 with default detectors reports 0 results. Two detector hits are annotated in the code with reasons, and one real finding was fixed (details in `docs/FINDINGS.md`)
 
-Results: 68 tests passing (21 unit, 13 hardening, 24 fee, 3 fuzz at 1000 runs each, 6 invariants at 256 runs of depth 100, plus a call-count check that confirms every action actually executes). Coverage is 100% on `src/` (lines, statements, branches, functions).
+Results: 91 tests passing (21 unit, 13 hardening, 20 fee, 27 fee timelock, 3 fuzz at 1000 runs each, 6 invariants at 256 runs of depth 100, plus a call-count check that confirms every action actually executes). Coverage is 100% on `src/` (lines, statements, branches, functions).
 
-I also checked the tests by breaking the code on purpose. Flipping redeem rounding made two invariants fail, removing each hardening feature made at least one test fail, and eleven breakages of the fee code were each caught. One of those initially slipped through, which exposed a missing test that I then added. The invariant suite also found a rounding effect in the fee that I had not predicted; both are written up in `docs/FINDINGS.md`.
+I also checked the tests by breaking the code on purpose. Flipping redeem rounding made two invariants fail, removing each hardening feature made at least one test fail, and 23 breakages of the fee and timelock code were each caught. One of them initially slipped through, which exposed a missing test that I then added. The invariant suite also found a rounding effect in the fee that I had not predicted; both are written up in `docs/FINDINGS.md`.
 
 ## Security
 
@@ -149,12 +161,13 @@ This code has not been audited. Don't use it with real funds.
 
 ```
 src/
-  Vault.sol            # ERC-4626 vault: fee, cap, pause, guards, slippage entry points
+  Vault.sol            # ERC-4626 vault: timelocked fee, cap, pause, guards, slippage entry points
   MockToken.sol        # test token with an open mint (testnet use only)
 test/
   Vault.t.sol
   Vault.hardening.t.sol
   Vault.fees.t.sol
+  Vault.timelock.t.sol
   Vault.fuzz.t.sol
   Vault.invariant.t.sol
   handlers/VaultHandler.sol
@@ -201,7 +214,7 @@ Deployed to `TODO` (e.g. Base Sepolia) and verified on the block explorer.
 
 - Yield is simulated by sending tokens straight to the vault, with no real strategy integration. Losses and high-water-mark fees are not modelled
 - Single asset. Standard ERC-20s only: rebasing tokens and tokens that can blacklist the vault are not supported and not tested
-- The owner can pause deposits, change the cap, and change the fee, which is a trust assumption. Fee changes take effect immediately, with no timelock. For anything beyond a testnet the owner should be a multisig behind a timelock
+- The owner can pause deposits, change the cap, and propose fee changes, which is a trust assumption. The 2-day fee delay only helps depositors who notice: the `FeeProposed` event is the only warning, so someone has to watch for it. For anything beyond a testnet the owner should be a multisig
 - The effective share price can dip by at most one fee share's worth when a fee rounding boundary is crossed (see `docs/FINDINGS.md`)
 - Testing gives confidence, not a formal proof
 - `TODO` anything else I find
@@ -214,6 +227,7 @@ Deployed to `TODO` (e.g. Base Sepolia) and verified on the block explorer.
 - [x] Threat model
 - [x] Hardening: reentrancy guard, fee-on-transfer rejection, zero-share and slippage protection, two-step ownership
 - [x] Performance fee with fee-aware previews and slippage variants for all four flows
+- [x] Timelocked fee changes with an instant decrease
 - [ ] Testnet deployment and verification
 - [ ] Stretch: constant-product AMM with its own invariant suite
 

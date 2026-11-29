@@ -3,7 +3,11 @@ pragma solidity 0.8.24;
 
 import {ERC20} from "@openzeppelin/contracts/token/ERC20/ERC20.sol";
 
-/// @dev TEST ONLY. ERC-20 that burns 1% of every transfer between two real accounts.
+/// @title FeeOnTransferToken
+/// @author Brian Obonyo (https://github.com/BrianObonyo)
+/// @notice An ERC-20 that burns 1% of every transfer, used to test that the vault rejects such
+///         tokens instead of mispricing shares.
+/// @dev TEST ONLY. Mints and burns are exempt, so test setup still works normally.
 contract FeeOnTransferToken is ERC20 {
     constructor() ERC20("Fee On Transfer", "FOT") {}
 

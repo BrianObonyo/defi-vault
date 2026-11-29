@@ -8,6 +8,12 @@ import {Pausable} from "@openzeppelin/contracts/utils/Pausable.sol";
 import {Vault} from "../src/Vault.sol";
 import {MockToken} from "../src/MockToken.sol";
 
+/// @title VaultTest
+/// @author Brian Obonyo (https://github.com/BrianObonyo)
+/// @notice Core behaviour of the vault: deposit and redeem, yield, the deposit cap, pause, access
+///         control, and the first-depositor (share inflation) attack.
+/// @dev Fee maths is tested in Vault.fees.t.sol and fee administration in Vault.timelock.t.sol.
+///      Hostile tokens, ownership and slippage are in Vault.hardening.t.sol.
 contract VaultTest is Test {
     MockToken internal token;
     Vault internal vault;
