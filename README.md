@@ -5,7 +5,7 @@ A shared savings pool that runs on Ethereum.
 People put tokens into the pool, get shares that track their slice of it, and cash those shares in later for their part of the pool plus whatever it earned. The pool is a smart contract, so the rules are enforced by code instead of a bank. It follows ERC-4626, the standard vault interface on Ethereum, which means other apps can plug into it.
 
 Built with Solidity and Foundry on top of OpenZeppelin v5. Status: in progress, and `TODO` marks what isn't done yet.
-Development snapshot: November 30, 2026.
+Development snapshot: December 1, 2026.
 
 Author: [Brian Obonyo](https://github.com/BrianObonyo)
 
@@ -18,7 +18,7 @@ Code that holds a shared pool of money has to be right before it ships, because 
 - **Deposit:** put in tokens, receive shares
 - **Withdraw / redeem:** hand shares back, get tokens back
 - **Yield:** when the pool earns, each share is worth more, so depositors earn without the share count changing
-- **Performance fee:** the owner can charge up to 20% of the yield, and only the yield, never deposits. It is taken by minting shares to a fee recipient, so no tokens ever leave the vault. Pending fee shares are built into every price calculation, so previews, limits and slippage checks stay accurate. Anything that could hurt depositors (a higher fee, a new recipient) must be announced with `proposeFee` and wait 2 days before `executeFee`, so depositors have time to leave. Lowering the fee is instant. Earlier yield always settles at the old rate, so a change is never applied retroactively
+- **Performance fee:** the owner can charge up to 20% of the yield, and only the yield, never deposits. It is taken by minting shares to a fee recipient, so no tokens ever leave the vault. Pending fee shares are built into every price calculation, so previews, limits and slippage checks stay accurate. Anything that could hurt depositors (a higher fee, a new recipient) must be announced with `proposeFee` and wait 2 days before `executeFee`, so depositors have time to leave, and the proposal expires 7 days after it becomes executable so an old announcement can't be sprung later. Lowering the fee is instant. Earlier yield always settles at the old rate, so a change is never applied retroactively
 - **Deposit cap:** the owner sets a maximum for total assets in the pool. Deposits past it revert. The cap itself is bounded at `uint128` max so the share math can never overflow
 - **Pause:** the owner can stop new deposits and mints. Withdrawals always stay open, so a pause can't trap anyone's funds
 - **First-depositor protection:** the vault uses a decimals offset (virtual shares), which stops an early depositor from inflating the share price to steal from later ones. A test covers this, and it fails if the offset is removed
@@ -26,6 +26,7 @@ Code that holds a shared pool of money has to be right before it ships, because 
 - **Slippage limits:** `depositWithMinShares`, `mintWithMaxAssets`, `withdrawWithMaxShares` and `redeemWithMinAssets` revert if the price moved against you, since ERC-4626 has no slippage argument of its own
 - **Reentrancy guard:** every deposit, mint, withdraw and redeem is guarded, and tested against a hostile token that calls back mid-transfer
 - **Unsupported tokens are rejected:** a fee-on-transfer token makes the deposit revert instead of silently diluting everyone
+- **Rescue for stray tokens:** the owner can return tokens sent to the vault by mistake, but never the underlying asset. It checks the token address and then checks again after the transfer that total assets didn't drop, which stops tokens that have a second address for the same balance
 - **Safer ownership:** two-step handover (`Ownable2Step`) and renouncing is disabled, so a typo can't lose control of the vault
 
 ## How it fits together
@@ -66,9 +67,10 @@ flowchart TB
             PAUSE["pause / unpause"]
             CAP["setDepositCap (max uint128)"]
             PROPOSE["proposeFee: announce a new rate or recipient (max 20%)"]
-            EXEC["executeFee: only after the 2 day wait, settles old gains first"]
+            EXEC["executeFee: only after the 2 day wait and within 7 days after that, settles old gains first"]
             DECR["decreaseFee: instant, can only lower the fee"]
             SETTLE["settleFee: anyone can trigger fee settlement"]
+            RESCUE["rescueToken: return stray tokens, never the asset (re-checked after the transfer)"]
             HAND["transferOwnership, then new owner must acceptOwnership (renounce disabled)"]
         end
     end
@@ -112,6 +114,7 @@ flowchart TB
     OWN -->|"admin only"| PROPOSE
     PROPOSE -->|"wait 2 days"| EXEC
     OWN -->|"admin only"| DECR
+    OWN -->|"admin only"| RESCUE
     ANY -->|"public"| SETTLE
     OWN -->|"admin only"| HAND
     FEE1 -.->|"fee shares"| TREAS
@@ -143,13 +146,15 @@ flowchart TB
 - **Hardening tests** (`test/Vault.hardening.t.sol`): two-step ownership, zero-share and slippage protection, reentrancy through a hostile token, and fee-on-transfer rejection. The hostile tokens live in `test/mocks/`
 - **Fee tests** (`test/Vault.fees.t.sol`): the fee is taken on yield only, never on principal, never retroactively, previews match real results while a fee is pending, settling a fee never changes anyone's share value, plus a fuzz test that the recipient gets at most the exact fee
 - **Fee timelock tests** (`test/Vault.timelock.t.sol`): a change can't be executed early, can only be executed once, re-proposing restarts the clock, an instant decrease can never raise the fee, only the owner can act, and a hostile token can't call `settleFee` in the middle of a deposit
+- **Rescue tests** (`test/Vault.rescue.t.sol`): stray tokens come back, the asset never does (including donated asset and a dual-entry token whose second address passes the address check), and a hostile token can't re-enter during a rescue
+- **ERC-4626 compliance** (`test/Vault.compliance.t.sol`): the independent [a16z property suite](https://github.com/a16z/erc4626-tests), which I did not write, run twice (fee off, and a 10% fee on) with zero rounding tolerance. It is a git submodule, not copied, because it is AGPL-3.0 and this repo is Apache-2.0
 - **Fuzz tests** (`test/Vault.fuzz.t.sol`): deposit/redeem round trips, late-depositor behaviour, and `max*` functions never reverting, across random inputs
 - **Invariant tests** (`test/Vault.invariant.t.sol`, handler in `test/handlers/`): random sequences of deposits, mints, withdrawals, redemptions, donations, cap changes, fee changes (raised through the real propose-wait-execute path) and pause toggles, checking that these always hold: accounting matches the tokens held, the vault is solvent (counting fee shares owed), share balances add up to total supply, the fee never exceeds its maximum, and the effective share price never decreases
 - **Static analysis:** Slither 0.11.6 with default detectors reports 0 results. Two detector hits are annotated in the code with reasons, and one real finding was fixed (details in `docs/FINDINGS.md`)
 
-Results: 91 tests passing (21 unit, 13 hardening, 20 fee, 27 fee timelock, 3 fuzz at 1000 runs each, 6 invariants at 256 runs of depth 100, plus a call-count check that confirms every action actually executes). Coverage is 100% on `src/` (lines, statements, branches, functions).
+Results: 163 tests passing (21 unit, 14 hardening, 21 fee, 34 fee timelock, 11 rescue, 3 fuzz at 1000 runs each, 6 invariants at 256 runs of depth 100 plus a call-count check that confirms every action actually executes, and 52 ERC-4626 compliance tests). I also ran the invariants at 1,000 runs of depth 150, the fuzz tests at 50,000 runs and the compliance suite at 10,000 runs per test, with no failures in the vault. Coverage is 100% on `src/` (lines, statements, branches, functions).
 
-I also checked the tests by breaking the code on purpose. Flipping redeem rounding made two invariants fail, removing each hardening feature made at least one test fail, and 23 breakages of the fee and timelock code were each caught. One of them initially slipped through, which exposed a missing test that I then added. The invariant suite also found a rounding effect in the fee that I had not predicted; both are written up in `docs/FINDINGS.md`.
+I also checked the tests by breaking the code on purpose. Flipping redeem rounding made two invariants fail, removing each hardening feature made at least one test fail, and breakages of the fee, timelock, expiry and rescue code were each caught (37 in total). One of them initially slipped through, which exposed a missing test that I then added. The invariant suite also found a rounding effect in the fee that I had not predicted; both are written up in `docs/FINDINGS.md`, along with the bug hunt that found a missing proposal expiry and a fee-recipient edge case.
 
 ## Security
 
@@ -169,11 +174,15 @@ test/
   Vault.hardening.t.sol
   Vault.fees.t.sol
   Vault.timelock.t.sol
+  Vault.rescue.t.sol
+  Vault.compliance.t.sol
   Vault.fuzz.t.sol
   Vault.invariant.t.sol
   handlers/VaultHandler.sol
   mocks/ReentrantToken.sol
   mocks/FeeOnTransferToken.sol
+  mocks/DualEntryToken.sol
+  mocks/ComplianceToken.sol
 script/
   Deploy.s.sol
 docs/
@@ -190,10 +199,14 @@ Requires [Foundry](https://book.getfoundry.sh/getting-started/installation).
 ```bash
 git clone --recurse-submodules https://github.com/BrianObonyo/defi-vault
 cd defi-vault
-forge install --shallow --no-git foundry-rs/forge-std@v1.9.6
-forge install --shallow --no-git OpenZeppelin/openzeppelin-contracts@v5.0.2
 forge build
 forge test
+```
+
+The dependencies live in `lib/` as git submodules. If you are setting the repo up from scratch instead of cloning it:
+
+```bash
+forge install foundry-rs/forge-std OpenZeppelin/openzeppelin-contracts@v5.1.0 a16z/erc4626-tests@v0.1.1
 ```
 
 ```bash
@@ -228,7 +241,9 @@ Deployed to `TODO` (e.g. Base Sepolia) and verified on the block explorer.
 - [x] Threat model
 - [x] Hardening: reentrancy guard, fee-on-transfer rejection, zero-share and slippage protection, two-step ownership
 - [x] Performance fee with fee-aware previews and slippage variants for all four flows
-- [x] Timelocked fee changes with an instant decrease
+- [x] Timelocked fee changes with an instant decrease and a proposal expiry
+- [x] Independent ERC-4626 compliance suite and a bug hunt (heavy fuzzing, manual review)
+- [x] `rescueToken` with a dual-entry-token defense
 - [ ] Testnet deployment and verification
 - [ ] Stretch: constant-product AMM with its own invariant suite
 
