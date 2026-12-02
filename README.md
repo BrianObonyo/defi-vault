@@ -15,8 +15,8 @@ Code that holds a shared pool of money has to be right before it ships, because 
 
 ## How the pool works
 
-- **Deposit:** put in tokens, receive shares
-- **Withdraw / redeem:** hand shares back, get tokens back
+- **Deposit:** put in tokens, receive shares.
+- **Withdraw / redeem:** hand shares back, get tokens back.
 - **Yield:** when the pool earns, each share is worth more, so depositors earn without the share count changing
 - **Performance fee:** the owner can charge up to 20% of the yield, and only the yield, never deposits. It is taken by minting shares to a fee recipient, so no tokens ever leave the vault. Pending fee shares are built into every price calculation, so previews, limits and slippage checks stay accurate. Anything that could hurt depositors (a higher fee, a new recipient) must be announced with `proposeFee` and wait 2 days before `executeFee`, so depositors have time to leave, and the proposal expires 7 days after it becomes executable so an old announcement can't be sprung later. Lowering the fee is instant. Earlier yield always settles at the old rate, so a change is never applied retroactively
 - **Deposit cap:** the owner sets a maximum for total assets in the pool. Deposits past it revert. The cap itself is bounded at `uint128` max so the share math can never overflow
