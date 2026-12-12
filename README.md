@@ -5,7 +5,6 @@ A shared savings pool that runs on Ethereum.
 People put tokens into the pool, get shares that track their slice of it, and cash those shares in later for their part of the pool plus whatever it earned. The pool is a smart contract, so the rules are enforced by code instead of a bank. It follows ERC-4626, the standard vault interface on Ethereum, which means other apps can plug into it.
 
 Built with Solidity and Foundry on top of OpenZeppelin v5. Status: in progress, and `TODO` marks what isn't done yet.
-Development snapshot: December 1, 2026.
 
 Author: [Brian Obonyo](https://github.com/BrianObonyo)
 
@@ -185,9 +184,12 @@ test/
   mocks/ComplianceToken.sol
 script/
   Deploy.s.sol
+  Demo.s.sol
 docs/
+  DEPLOYMENT.md
   FINDINGS.md
   THREAT_MODEL.md
+.env.example          # template for deployment settings (the real .env is gitignored)
 .github/workflows/
   test.yml             # build and test on every push and PR
 ```
@@ -217,7 +219,9 @@ forge fmt --check                       # formatting check
 
 ## Deployment
 
-Deployed to `TODO` (e.g. Base Sepolia) and verified on the block explorer.
+Not deployed to a public testnet yet. The deploy and demo scripts have been rehearsed end to end on a local chain, including the fee timelock and its expiry against a real chain clock. The step-by-step guide for Base Sepolia is in [`docs/DEPLOYMENT.md`](docs/DEPLOYMENT.md).
+
+Once deployed, the contracts will be verified on the block explorer:
 
 | Contract | Address |
 |---|---|
